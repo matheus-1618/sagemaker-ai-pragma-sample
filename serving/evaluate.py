@@ -1,12 +1,41 @@
 """Compare served embeddings with a CPU reference and score a separate, labelled holdout."""
 import json
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from time import perf_counter
 import tarfile
 from urllib.parse import urlsplit
 
 import numpy as np
+
+
+def delete_workshop_endpoint(sm, name):
+    """Release only the three same-named resources from one notebook 03 deployment."""
+    from botocore.exceptions import ClientError
+
+    if not re.fullmatch(r"pragma-host-[0-9a-f]{12}", name):
+        raise ValueError("Use the exact pragma-host name printed by the deploy cell.")
+
+    def if_present(operation, **kwargs):
+        try:
+            return operation(**kwargs)
+        except ClientError as error:
+            details = error.response["Error"]
+            missing = ("could not find", "does not exist", "not found", "cannot find")
+            if details["Code"] in {"ResourceNotFound", "ResourceNotFoundException"}:
+                return None
+            if details["Code"] == "ValidationException" and any(s in details["Message"].lower() for s in missing):
+                return None
+            raise
+
+    endpoint = if_present(sm.describe_endpoint, EndpointName=name)
+    if endpoint:
+        if endpoint["EndpointStatus"] != "Deleting":
+            if_present(sm.delete_endpoint, EndpointName=name)
+        sm.get_waiter("endpoint_deleted").wait(EndpointName=name, WaiterConfig={"Delay": 10, "MaxAttempts": 90})
+    if_present(sm.delete_endpoint_config, EndpointConfigName=name)
+    if_present(sm.delete_model, ModelName=name)
 
 
 def reference_vectors(s3, model_archive, records):
