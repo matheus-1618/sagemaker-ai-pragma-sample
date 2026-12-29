@@ -30,7 +30,7 @@ Each keyword accepted by `@remote` is listed below. The first positional argumen
 
 ## ModelTrainer
 
-Read the configuration in the order a job uses it. The constructor describes the job, configuration objects describe its parts, and `trainer.train(...)` submits it. In 02, open `train_with_capacity_retry` to see that call and `launch.main` to see what runs inside the container. [Notebook 02](../02_modeltrainer_multinode_fault.ipynb) · [Submission code](../pragma_sm/capacity.py) · [Training script](../src/launch.py)
+Read the configuration in the order a job uses it. The constructor describes the job, configuration objects describe its parts, and `trainer.train(...)` submits it. Notebook 02 shows `trainer.train(...)`, the two-host request, and both checkpoint attempts directly in its cells. Open `launch.main` for the code that runs inside the container. [Notebook 02](../02_modeltrainer_multinode_fault.ipynb) · [Training script](../src/launch.py)
 
 | Constructor fields | What they select |
 | --- | --- |

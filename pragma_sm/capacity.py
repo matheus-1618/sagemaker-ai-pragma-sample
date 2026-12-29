@@ -9,7 +9,7 @@ from botocore.config import Config
 from . import settings as S
 
 CANDIDATES = S.INSTANCE_CANDIDATES
-TRAINING_QUOTA_CODES = {"ml.g5.2xlarge": "L-2D6DEB3C", "ml.g4dn.xlarge": "L-3F53BF0F"}
+TRAINING_QUOTA_CODES = {"ml.g5.2xlarge": "L-2D6DEB3C", "ml.g4dn.xlarge": "L-3F53BF0F", "ml.g5.xlarge": "L-B6D80D9C"}
 
 
 @lru_cache(maxsize=1)
@@ -88,8 +88,8 @@ def finished_job(run_name: str, instance_types=None, nodes=None) -> str | None:
             description = sm.describe_training_job(TrainingJobName=name)
             resources = description["ResourceConfig"]
             if (description["TrainingJobStatus"] == "Completed"
-                    and resources["InstanceType"] in (instance_types or S.GPU_TYPES)
-                    and (nodes is None or resources["InstanceCount"] == nodes)):
+                    and (resources.get("SelectedInstanceType") or resources.get("InstanceType")) in (instance_types or S.GPU_TYPES)
+                    and (nodes is None or (resources.get("SelectedInstanceCount") or resources["InstanceCount"]) == nodes)):
                 return name
     return None
 
@@ -98,7 +98,8 @@ def run_or_reuse(run_name: str, make_trainer, data, nodes: int, instance_types=N
     """Reuse the job if the run already finished; otherwise train with instance/capacity selection.
     Returns (job_name, instance_type)."""
     if reuse and (job := finished_job(run_name, instance_types, nodes)):
-        it = S.session().client("sagemaker").describe_training_job(TrainingJobName=job)["ResourceConfig"]["InstanceType"]
+        resources = S.session().client("sagemaker").describe_training_job(TrainingJobName=job)["ResourceConfig"]
+        it = resources.get("SelectedInstanceType") or resources["InstanceType"]
         print(f"reusing finished run '{run_name}' → {job} ({it})")
         return job, it
     t, it = train_with_capacity_retry(make_trainer, data, nodes, instance_types)

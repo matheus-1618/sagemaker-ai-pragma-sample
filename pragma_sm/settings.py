@@ -47,14 +47,14 @@ GPU_IMAGE = _env("GPU_IMAGE", f"{DLC_ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/pyt
 CPU_IMAGE = _env("CPU_IMAGE", f"{DLC_ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/pytorch-training:2.8.0-cpu-py312-ubuntu22.04-sagemaker")
 
 INSTANCE_DATAPREP = _env("INSTANCE_DATAPREP", "ml.m5.4xlarge")
-# These are the two GPU types used for this workshop's Oregon tests.
-GPU_TYPES = ("ml.g5.2xlarge", "ml.g4dn.xlarge")
+# Supported training GPUs across the workshop.
+GPU_TYPES = ("ml.g5.2xlarge", "ml.g4dn.xlarge", "ml.g5.xlarge")
 requested_gpu = _env("INSTANCE_REMOTE", GPU_TYPES[0])
 INSTANCE_REMOTE = requested_gpu if requested_gpu in GPU_TYPES else GPU_TYPES[0]
 WARM_POOL_S = _env("WARM_POOL_S", 0)
 INSTANCE_MULTI = INSTANCE_REMOTE
 MULTI_NODES = _env("MULTI_NODES", 1)
-requested_types = _env("INSTANCE_CANDIDATES", ",".join(GPU_TYPES)).split(",")
+requested_types = _env("INSTANCE_CANDIDATES", "ml.g5.2xlarge,ml.g4dn.xlarge").split(",")
 INSTANCE_CANDIDATES = [it.strip() for it in requested_types if it.strip() in GPU_TYPES] or list(GPU_TYPES)
 MAX_PENDING_S = max(1800, _env("MAX_PENDING_S", 1800))  # max wait for capacity before the next instance type (the API requires >= 1800 s)
 
@@ -145,4 +145,4 @@ def mlflow_app_arn() -> str:
 def summary() -> dict:
     return {"region": REGION, "account": account_id(), "bucket": bucket(), "role": role_arn(),
             "gpu_image": GPU_IMAGE, "instance_remote": INSTANCE_REMOTE,
-            "multi_node": f"{MULTI_NODES} node(s), instance type chosen by quota (pragma_sm/capacity.py)", "preset": PRESET, "n_users": N_USERS}
+            "multi_node": "Notebook 02 checks each training quota before offering a matched two-host run", "preset": PRESET, "n_users": N_USERS}

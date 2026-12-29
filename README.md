@@ -25,11 +25,10 @@ Given a user's transaction history, Pragma learns a vector that describes the se
 | ------- | -------- | ------------ |
 | Data generation | `ml.m5.4xlarge` | 1 |
 | GPU training (default profile) | `ml.g5.2xlarge` | 1 |
-| Multi-node (scale profile, optional) | two of the same `ml.g5.2xlarge` or `ml.g4dn.xlarge` | 2 |
+| Multi-node (scale profile, optional) | two matching `ml.g5.xlarge`, `ml.g4dn.xlarge` or `ml.g5.2xlarge` hosts | 2 |
 
 Quota is not capacity. A job within quota can still wait in `Pending - waiting for
-capacity`; that wait is not billed. After `PRAGMA_MAX_PENDING_S`, notebook 02 moves on to
-the next instance type in `PRAGMA_INSTANCE_CANDIDATES`.
+capacity`; that wait is not billed. Notebook 02 passes eligible types to SageMaker as ordered SDK instance preferences. The service selects the hardware. A two-node comparison pins the actual one-node type.
 
 ## Quick start
 
@@ -44,7 +43,7 @@ the next instance type in `PRAGMA_INSTANCE_CANDIDATES`.
 
 ## Time and cost
 
-For a four-hour class with account access in place, reserve 40 minutes for setup and data (00), 30 for the decorator (01), 40 for ModelTrainer (02), 30 for hosting (03) and 20 for MLflow (04). This leaves 80 minutes for discussion, capacity waits or an optional recovery exercise. The 01 block includes the two-job reuse demonstration. Run only cell A to use one GPU job in 01. Notebook 02 uses one baseline by default. Notebook 03 uses one temporary CPU endpoint. Open 04 in a second kernel during training to see new samples arrive.
+For a four-hour class with account access in place, reserve 40 minutes for setup and data (00), 30 for the decorator (01), 40 for ModelTrainer (02), 30 for hosting (03) and 20 for MLflow (04). This leaves 80 minutes for discussion, capacity waits or an optional recovery exercise. The 01 block includes the two-job reuse demonstration. Run only cell A to use one GPU job in 01. Notebook 02 submits one baseline or reopens its matching result. With two-node testing enabled it checks the regional quota before submission. Notebook 03 uses one temporary CPU endpoint. Open 04 in a second kernel during training to see new samples arrive.
 
 | Notebook | What starts a charge |
 | --- | --- |
@@ -72,8 +71,8 @@ configuration cell before importing settings (or in `pragma_config.json`).
 
 | Profile | Instances | How to set it |
 | ------- | --------- | ------------- |
-| Default | 1x `ml.g5.2xlarge` (1x A10G), easy to get quota and capacity | nothing to change |
-| T4 fallback | 1x `ml.g4dn.xlarge` | `PRAGMA_INSTANCE_CANDIDATES="ml.g4dn.xlarge"` |
+| Default | 01 uses 1x `ml.g5.2xlarge`. In 02 the first preference is 1x `ml.g5.xlarge` | nothing to change |
+| T4 fallback | 1x `ml.g4dn.xlarge` | Set `gpu_choices = ["ml.g4dn.xlarge"]` in 02. For 06 use `PRAGMA_INSTANCE_CANDIDATES="ml.g4dn.xlarge"`. |
 | Matched scale test | 2x the same permitted type | 02 checks the quota for each type before submitting. |
 
 Other variables:
@@ -84,7 +83,7 @@ Other variables:
 | `PRAGMA_ROLE_ARN` | Use a specific role for the jobs |
 | `PRAGMA_REGION` | Change the region |
 | `model_preset` in 01 and `model_size` in 02 | These notebook variables choose the encoder preset. Both workshop runs use `small` and 300 optimizer steps. A single-G5 reference measured 276 seconds inside the Pragma training wrapper. Job startup adds time. |
-| `PRAGMA_MAX_PENDING_S` | Maximum wait for capacity before trying the next instance type (default and minimum 1800 s, the API limit) |
+| `PRAGMA_MAX_PENDING_S` | Maximum pending-capacity wait for a training job (default and minimum 1800 s) |
 | `PRAGMA_LAUNCHER` | Launcher for notebook 06: `modeltrainer` (default) or `remote` |
 | `keep_alive_period_in_seconds` in 01 | The decorator reads `warm_pool_seconds` (default 120). Set 0 to release the GPU immediately. Executing cell B always submits its own job. |
 

@@ -22,9 +22,11 @@ def discover_model(sm, mlflow_client, registry_name, allowed_machines, path="eit
             if error.response["Error"]["Code"] in {"ResourceNotFound", "ResourceNotFoundException"}:
                 return None
             raise
-        if (job["TrainingJobStatus"] == "Completed" and job["ResourceConfig"]["InstanceType"] in allowed_machines
+        resources = job["ResourceConfig"]
+        machine = resources.get("SelectedInstanceType") or resources.get("InstanceType")
+        if (job["TrainingJobStatus"] == "Completed" and machine in allowed_machines
                 and job.get("ModelArtifacts", {}).get("S3ModelArtifacts")):
-            return {"launcher": launcher, "job": job, "model_uri": None, "run_id": None}
+            return {"launcher": launcher, "job": job, "training_machine": machine, "model_uri": None, "run_id": None}
 
     def from_run(run):
         if run.info.status != "FINISHED" or run.data.tags.get("framework") == "pytorch-native":

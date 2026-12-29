@@ -13,7 +13,10 @@ def job_summary(name: str) -> dict:
     """Training job summary: phases (s), warm pool, billed time."""
     sm = S.session().client("sagemaker")
     d = sm.describe_training_job(TrainingJobName=name)
-    row = {"job": name, "instance": f'{d["ResourceConfig"]["InstanceCount"]} x {d["ResourceConfig"]["InstanceType"]}',
+    resources = d["ResourceConfig"]
+    machine = resources.get("SelectedInstanceType") or resources.get("InstanceType")
+    hosts = resources.get("SelectedInstanceCount") or resources.get("InstanceCount")
+    row = {"job": name, "instance": f"{hosts} x {machine}" if machine else "waiting for placement",
            "status": d["TrainingJobStatus"]}
     for t in d.get("SecondaryStatusTransitions", []):
         if t["Status"] in _PHASES and t.get("EndTime"):
@@ -55,17 +58,19 @@ def recovery_gap(run_id: str, metric: str = "train/loss") -> dict:
 
 def training_compute_costs(names):
     """Estimate compute using the job's billed seconds and the December 29, 2026 Oregon rates."""
-    rates = {"ml.g5.2xlarge": 1.515, "ml.g4dn.xlarge": 0.736}
+    rates = {"ml.g5.xlarge": 1.408, "ml.g5.2xlarge": 1.515, "ml.g4dn.xlarge": 0.736}
     sm = S.session().client("sagemaker")
     rows = []
     for name in names:
         job = sm.describe_training_job(TrainingJobName=name)
         resource = job["ResourceConfig"]
+        machine = resource.get("SelectedInstanceType") or resource.get("InstanceType")
+        hosts = resource.get("SelectedInstanceCount") or resource.get("InstanceCount")
         seconds = job.get("BillableTimeInSeconds")
         warm_seconds = job.get("WarmPoolStatus", {}).get("ResourceRetainedBillableTimeInSeconds")
-        rate = rates.get(resource["InstanceType"]) if S.REGION == "us-west-2" else None
-        multiplier = rate * resource["InstanceCount"] / 3600 if rate is not None else None
-        rows.append({"Job": name, "Machine": resource["InstanceType"], "Hosts": resource["InstanceCount"],
+        rate = rates.get(machine) if S.REGION == "us-west-2" else None
+        multiplier = rate * hosts / 3600 if rate is not None and hosts else None
+        rows.append({"Job": name, "Machine": machine, "Hosts": hosts,
                      "Billed seconds": seconds, "Training USD": seconds * multiplier if multiplier and seconds is not None else None,
                      "Retention USD": warm_seconds * multiplier if multiplier and warm_seconds is not None else None})
     return pd.DataFrame(rows)
