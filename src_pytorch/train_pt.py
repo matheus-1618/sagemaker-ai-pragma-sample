@@ -183,7 +183,7 @@ def train(args: TrainingConfig):
     users_per_rank = len(ds) if sampler is None else len(sampler)
     loader = DataLoader(ds, batch_size=args.batch_size, sampler=sampler, shuffle=sampler is None,
                         drop_last=users_per_rank >= args.batch_size,
-                        num_workers=2, pin_memory=dev.type == "cuda")
+                        num_workers=2, persistent_workers=True, pin_memory=dev.type == "cuda")
     gen = torch.Generator(device=dev).manual_seed(args.seed * 1000 + rank + step)
     amp = torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False))
     metrics_f = open(run_dir / "metrics.jsonl", "a") if rank == 0 else None

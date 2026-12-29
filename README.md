@@ -47,14 +47,14 @@ the next instance type in `PRAGMA_INSTANCE_CANDIDATES`.
 | Notebook | What starts a charge |
 | --- | --- |
 | 00 · Data | Generating a new dataset provisions a CPU job. A fresh account starts with 64 synthetic users by default. An existing shard manifest lets the lesson reuse the data. |
-| 01 · Decorator | Each function call provisions one training GPU. Warm retention adds idle time. |
-| 02 · ModelTrainer | The dry run validates locally. Real jobs, including the failed attempt and its retry, bill their selected machines. |
-| 03 · Hosting | The live test provisions one CPU or G4dn endpoint until cleanup. Read-only receipts can be reopened afterward. |
+| 01 · Decorator | Run All submits one GPU job. A positive `warm_pool_seconds` also runs the second comparison job and bills idle retention. |
+| 02 · ModelTrainer | Run All uses one baseline or reuses its existing result. Two-node scaling and the two recovery attempts are opt-in and bill their selected machines. |
+| 03 · Hosting | The live test hosts on CPU or G4dn until cleanup, scores held-out users from a separate 256-user synthetic population and saves its receipt. |
 | 04 · MLflow | Queries use the tracking service and underlying storage. Registering a version retains its model artifacts. |
 | 05 · Pipelines | Starting a graph runs Processing, training, registration and, by default, a temporary endpoint test. |
 | 06 · Optional PyTorch | The local loop uses the Studio kernel. Each managed submission adds a training job. |
 
-Job count, billed seconds, warm-pool retention and instance type determine the bill. The short CPU pipeline and full GPU recovery exercise have different costs.
+Job count, billed seconds, warm-pool retention and instance type determine the bill. The pipelines use CPU for processing, registration and endpoint testing, and a GPU for training. Use 04 to read the loss, throughput and GPU history of the exact run shown to the class.
 
 - **Training jobs** bill only while running. See <https://aws.amazon.com/sagemaker/ai/pricing/>.
   Capacity waits are not billed; a retained warm pool is billed until it expires.
@@ -81,10 +81,10 @@ Other variables:
 | `PRAGMA_MLFLOW_ARN` | Use an existing MLflow App or tracking server |
 | `PRAGMA_ROLE_ARN` | Use a specific role for the jobs |
 | `PRAGMA_REGION` | Change the region |
-| `model_preset` in 01 and `model_size` in 02 | These notebook variables choose the encoder preset. Both short exercises use `nano`. |
+| `model_preset` in 01 and `model_size` in 02 | These notebook variables choose the encoder preset. Both workshop runs use `small` and 300 optimizer steps. A single-G5 reference measured 276 seconds inside the Pragma training wrapper. Job startup adds time. |
 | `PRAGMA_MAX_PENDING_S` | Maximum wait for capacity before trying the next instance type (default and minimum 1800 s, the API limit) |
 | `PRAGMA_LAUNCHER` | Launcher for notebook 06: `modeltrainer` (default) or `remote` |
-| `keep_alive_period_in_seconds` in 01 | Set it directly on `@remote`. This lesson uses 120 seconds. Set it to 0 to release the GPU immediately. |
+| `keep_alive_period_in_seconds` in 01 | The decorator reads `warm_pool_seconds`. The default of 0 releases the GPU after one job. Set 120 to submit the comparison job and measure reuse. |
 
 ### Permissions
 
