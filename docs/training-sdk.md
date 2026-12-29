@@ -19,14 +19,14 @@ Each keyword accepted by `@remote` is listed below. The first positional argumen
 | `s3_root_uri`, `s3_kms_key` | S3 staging prefix for the remote function and optional KMS key for its S3 data. The shards have their own URI, passed as a function argument. |
 | `volume_size`, `volume_kms_key` | Training storage size in GB and optional KMS key for the attached EBS volume. |
 | `subnets`, `security_group_ids`, `encrypt_inter_container_traffic` | VPC placement, network access rules and encryption between training containers. |
-| `keep_alive_period_in_seconds` | Seconds to retain provisioned capacity for a matching next job. 01 passes `warm_pool_seconds` to the decorator. Its default is 0. Set 120 for the two-job comparison. Retention is billed and zero disables it. |
+| `keep_alive_period_in_seconds` | Seconds to retain provisioned capacity for a matching next job. 01 passes `warm_pool_seconds` to the decorator. The lesson uses 120 seconds for the two-job comparison. Set 0 to release immediately. Retention is billed and zero disables it. |
 | `max_runtime_in_seconds`, `max_retry_attempts` | Job time limit and number of retries for SageMaker internal service failures. The application failure in 02 uses a separate relaunch from a checkpoint. |
 | `use_spot_instances`, `max_wait_time_in_seconds` | Request managed Spot capacity and set the total time budget, including time waiting for Spot. |
 | `use_torchrun`, `use_mpirun`, `nproc_per_node` | Select a distributed launcher and set the number of processes per machine. Notebook 01 runs a single process. |
 | `spark_config` | Run the function as a Spark application. The SDK selects a Spark image when this is supplied. |
 | `disable_output_compression` | Upload the training job's model artifact to S3 without compression. |
 
-**Try one change.** For a reuse comparison, set `warm_pool_seconds=120` in 01 before defining the decorator. Run both submissions with the same training settings, then compare instance reuse, provisioning time and billable seconds in the receipts. [Settings](../pragma_sm/settings.py) · [How AWS matches warm pools](https://docs.aws.amazon.com/sagemaker/latest/dg/train-warm-pools.html)
+**Try one change.** For a cold-start comparison, set `warm_pool_seconds=0` before defining the decorator. Run both submissions with the same training settings, then compare instance reuse, provisioning time and billable seconds in the receipts. [Settings](../pragma_sm/settings.py) · [How AWS matches warm pools](https://docs.aws.amazon.com/sagemaker/latest/dg/train-warm-pools.html)
 
 ## ModelTrainer
 

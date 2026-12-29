@@ -44,10 +44,12 @@ the next instance type in `PRAGMA_INSTANCE_CANDIDATES`.
 
 ## Time and cost
 
+For a four-hour class with account access in place, reserve 40 minutes for setup and data (00), 30 for the decorator (01), 40 for ModelTrainer (02), 30 for hosting (03) and 20 for MLflow (04). This leaves 80 minutes for discussion, capacity waits or an optional recovery exercise. The 01 block includes the two-job reuse demonstration. Run only cell A to use one GPU job in 01. Notebook 02 uses one baseline by default. Notebook 03 uses one temporary CPU endpoint. Open 04 in a second kernel during training to see new samples arrive.
+
 | Notebook | What starts a charge |
 | --- | --- |
 | 00 · Data | Generating a new dataset provisions a CPU job. A fresh account starts with 64 synthetic users by default. An existing shard manifest lets the lesson reuse the data. |
-| 01 · Decorator | Run All submits one GPU job. A positive `warm_pool_seconds` also runs the second comparison job and bills idle retention. |
+| 01 · Decorator | Each of cells A and B submits one GPU job. Run All submits both. The default retains each GPU for up to 120 seconds, billed separately from training. |
 | 02 · ModelTrainer | Run All uses one baseline or reuses its existing result. Two-node scaling and the two recovery attempts are opt-in and bill their selected machines. |
 | 03 · Hosting | The live test hosts on CPU or G4dn until cleanup, scores held-out users from a separate 256-user synthetic population and saves its receipt. |
 | 04 · MLflow | Queries use the tracking service and underlying storage. Registering a version retains its model artifacts. |
@@ -84,7 +86,7 @@ Other variables:
 | `model_preset` in 01 and `model_size` in 02 | These notebook variables choose the encoder preset. Both workshop runs use `small` and 300 optimizer steps. A single-G5 reference measured 276 seconds inside the Pragma training wrapper. Job startup adds time. |
 | `PRAGMA_MAX_PENDING_S` | Maximum wait for capacity before trying the next instance type (default and minimum 1800 s, the API limit) |
 | `PRAGMA_LAUNCHER` | Launcher for notebook 06: `modeltrainer` (default) or `remote` |
-| `keep_alive_period_in_seconds` in 01 | The decorator reads `warm_pool_seconds`. The default of 0 releases the GPU after one job. Set 120 to submit the comparison job and measure reuse. |
+| `keep_alive_period_in_seconds` in 01 | The decorator reads `warm_pool_seconds` (default 120). Set 0 to release the GPU immediately. Executing cell B always submits its own job. |
 
 ### Permissions
 
