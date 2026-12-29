@@ -1,0 +1,6 @@
+name: "pragmatiq_embedder"
+backend: "python"
+max_batch_size: 0
+input [{ name: "records_json" data_type: TYPE_STRING dims: [1] }]
+output [{ name: "embeddings" data_type: TYPE_FP32 dims: [-1, -1] }]
+instance_group [{ kind: KIND_CPU count: 1 }]
