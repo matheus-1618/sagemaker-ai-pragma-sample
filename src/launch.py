@@ -18,13 +18,14 @@ import argparse
 import json
 import os
 import shutil
-import sys
 import threading
 import time
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mlflow_bridge import MlflowBridge, is_rank0  # noqa: E402
+if __package__:
+    from .mlflow_bridge import MlflowBridge, is_rank0
+else:
+    from mlflow_bridge import MlflowBridge, is_rank0
 
 
 def _arg(p, name, **kw):
@@ -101,39 +102,82 @@ def export_model(run_dir: Path, out_dir: Path) -> Path:
     return dst
 
 
-def main(argv=None):
-    args = parse_args(argv)
+def train_with_tracking(
+    *,
+    shard_dir: str | Path,
+    run_name: str,
+    model_size: str,
+    max_steps: int,
+    runs_root: str | Path,
+    platform: str,
+    checkpoint_every_min: float = 2.0,
+    fail_at_step: int = -1,
+    experiment: str | None = None,
+    model_dir: str | Path | None = None,
+) -> dict:
+    """Train on tokenized Pragma shards and return the last metrics and MLflow run ID."""
     from pragmatiq import api
     import pragmatiq
 
     nodes = num_nodes()
-    run_dir = Path(args.runs_root) / args.run_name
+    run_dir = Path(runs_root) / run_name
     resuming = (run_dir / "checkpoints" / "last.pt").exists()
     rank0 = is_rank0()
+    scripted_recovery = os.environ.get("PRAGMA_PIPELINE_RECOVERY_DEMO") == "1" and fail_at_step > 0
+    marker = run_dir / "FAULT_INJECTED"
+    stop_at_checkpoint = scripted_recovery and not marker.exists()
+    if stop_at_checkpoint and not 0 < fail_at_step < max_steps:
+        raise ValueError("The pipeline rehearsal needs 0 < FailAtStep < TrainSteps")
     if rank0:
         print(f"[launch] pragmatiq {pragmatiq.__version__} | nodes={nodes} world={os.environ.get('WORLD_SIZE', '1')} "
-              f"| data={args.data} | run_dir={run_dir} | resume={resuming}", flush=True)
+              f"| data={shard_dir} | run_dir={run_dir} | resume={resuming}", flush=True)
 
     bridge = MlflowBridge(
-        run_dir, run_name=args.run_name, experiment=args.experiment,
-        tags={"platform": args.platform, "preset": args.preset, "nodes": str(nodes),
+        run_dir, run_name=run_name, experiment=experiment if experiment is not None else os.environ.get("MLFLOW_EXPERIMENT", "pragma"),
+        tags={"platform": platform, "preset": model_size, "nodes": str(nodes),
               "instance_type": os.environ.get("SM_CURRENT_INSTANCE_TYPE", "unknown")},
-        params={"preset": args.preset, "nodes": nodes, "world_size": os.environ.get("WORLD_SIZE", "1"),
-                "max_steps": args.max_steps, "checkpoint_every_min": args.checkpoint_every_min,
+        params={"preset": model_size, "nodes": nodes, "world_size": os.environ.get("WORLD_SIZE", "1"),
+                "max_steps": max_steps, "checkpoint_every_min": checkpoint_every_min,
                 "pragmatiq_version": pragmatiq.__version__},
     ).start()
 
     stop = threading.Event()
-    if rank0:
-        threading.Thread(target=fault_injector, args=(run_dir, args.fail_at_step, stop), daemon=True).start()
+    if rank0 and not scripted_recovery:
+        threading.Thread(target=fault_injector, args=(run_dir, fail_at_step, stop), daemon=True).start()
 
-    overrides = {"num_nodes": nodes, "checkpoint_every_min": args.checkpoint_every_min}
-    if args.max_steps > 0:
-        overrides["max_steps"] = args.max_steps
+    overrides = {"num_nodes": nodes, "checkpoint_every_min": checkpoint_every_min}
+    if max_steps > 0:
+        overrides["max_steps"] = fail_at_step if stop_at_checkpoint else max_steps
     t0 = time.time()
     try:
-        summary = api.pretrain(args.data, args.run_name, model_size=args.preset, config="auto",
-                               runs_root=args.runs_root, resume="auto" if resuming else None, **overrides)
+        summary = api.pretrain(
+            shard_dir=shard_dir,
+            run_name=run_name,
+            model_size=model_size,
+            runs_root=runs_root,
+            config="auto",
+            resume="auto" if resuming else None,
+            **overrides,
+        )
+        if stop_at_checkpoint:
+            import torch
+            import torch.distributed as dist
+
+            sync_wait = float(os.environ.get("PRAGMA_FAULT_SYNC_WAIT", "60"))
+            if rank0:
+                checkpoint = run_dir / "checkpoints" / "last.pt"
+                if not checkpoint.is_file():
+                    raise RuntimeError("The recovery rehearsal requires a saved checkpoint")
+                state = torch.load(checkpoint, map_location="meta", weights_only=True, mmap=True)
+                marker.write_text(json.dumps({"step": state["step"], "primary_rank_tokens": state["tokens_seen"]}))
+                print(f"[fault] checkpoint and marker ready at step {state['step']}", flush=True)
+                time.sleep(sync_wait)
+            if dist.is_initialized():
+                dist.barrier()
+            elif not rank0:
+                # Keep secondary workers alive while the primary host syncs its checkpoint.
+                time.sleep(sync_wait + 15)
+            raise RuntimeError("Intentional pipeline interruption after the saved checkpoint")
     except BaseException:
         stop.set()
         bridge.stop("FAILED")
@@ -144,7 +188,7 @@ def main(argv=None):
     try:
         if rank0:
             print("[launch] summary:", json.dumps(summary, default=str), flush=True)
-            model_root = Path(args.model_dir)
+            model_root = Path(model_dir if model_dir is not None else os.environ.get("SM_MODEL_DIR", "/opt/ml/model"))
             model_root.mkdir(parents=True, exist_ok=True)
             slim = export_model(run_dir, model_root)
             if bridge.enabled:
@@ -169,6 +213,24 @@ def main(argv=None):
         raise
     finally:
         bridge.stop(status)
+
+    return {"last": summary["last_metrics"], "mlflow_run_id": bridge.run_id}
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    return train_with_tracking(
+        shard_dir=args.data,
+        run_name=args.run_name,
+        model_size=args.preset,
+        max_steps=args.max_steps,
+        runs_root=args.runs_root,
+        platform=args.platform,
+        checkpoint_every_min=args.checkpoint_every_min,
+        fail_at_step=args.fail_at_step,
+        experiment=args.experiment,
+        model_dir=args.model_dir,
+    )
 
 
 if __name__ == "__main__":

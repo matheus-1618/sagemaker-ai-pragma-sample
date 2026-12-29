@@ -43,3 +43,17 @@ def exists(uri: str) -> bool:
     bucket, prefix = _split(uri)
     r = boto3.client("s3", config=_CFG).list_objects_v2(Bucket=bucket, Prefix=prefix + "/", MaxKeys=1)
     return r.get("KeyCount", 0) > 0
+
+
+def object_exists(uri: str) -> bool:
+    """Check an exact S3 object, including dataset completion manifests."""
+    from botocore.exceptions import ClientError
+
+    bucket, key = _split(uri)
+    try:
+        boto3.client("s3", config=_CFG).head_object(Bucket=bucket, Key=key)
+    except ClientError as error:
+        if error.response["Error"]["Code"] in {"404", "NoSuchKey", "NotFound"}:
+            return False
+        raise
+    return True

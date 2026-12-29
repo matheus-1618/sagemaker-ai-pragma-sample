@@ -47,14 +47,15 @@ GPU_IMAGE = _env("GPU_IMAGE", f"{DLC_ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/pyt
 CPU_IMAGE = _env("CPU_IMAGE", f"{DLC_ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/pytorch-training:2.8.0-cpu-py312-ubuntu22.04-sagemaker")
 
 INSTANCE_DATAPREP = _env("INSTANCE_DATAPREP", "ml.m5.4xlarge")
-INSTANCE_REMOTE = _env("INSTANCE_REMOTE", "ml.g5.2xlarge")
-WARM_POOL_S = _env("WARM_POOL_S", 900)  # @remote keep-alive; 0 disables it (if the instance warm pool quota is 0)
-INSTANCE_MULTI = _env("INSTANCE_MULTI", "ml.g6.12xlarge")
-# Default: 1x ml.g5.2xlarge (1 A10G GPU), which usually has capacity. With enough capacity/quota,
-# PRAGMA_INSTANCE_CANDIDATES=ml.g5.12xlarge shows DDP across 4 GPUs.
-# To scale out: e.g. PRAGMA_INSTANCE_CANDIDATES=ml.p4d.24xlarge,ml.p5.48xlarge and PRAGMA_MULTI_NODES=2
+# These are the two GPU types used for this workshop's Oregon tests.
+GPU_TYPES = ("ml.g5.2xlarge", "ml.g4dn.xlarge")
+requested_gpu = _env("INSTANCE_REMOTE", GPU_TYPES[0])
+INSTANCE_REMOTE = requested_gpu if requested_gpu in GPU_TYPES else GPU_TYPES[0]
+WARM_POOL_S = _env("WARM_POOL_S", 0)
+INSTANCE_MULTI = INSTANCE_REMOTE
 MULTI_NODES = _env("MULTI_NODES", 1)
-INSTANCE_CANDIDATES = [x.strip() for x in _env("INSTANCE_CANDIDATES", "ml.g5.2xlarge").split(",") if x.strip()]
+requested_types = _env("INSTANCE_CANDIDATES", ",".join(GPU_TYPES)).split(",")
+INSTANCE_CANDIDATES = [it.strip() for it in requested_types if it.strip() in GPU_TYPES] or list(GPU_TYPES)
 MAX_PENDING_S = max(1800, _env("MAX_PENDING_S", 1800))  # max wait for capacity before the next instance type (the API requires >= 1800 s)
 
 
@@ -65,7 +66,7 @@ def fail_test_steps(instance_type: str) -> tuple[int, int]:
 
 PRAGMATIQ_VERSION = _env("PRAGMATIQ_VERSION", "1.1.0")
 PRESET = _env("PRESET", "small")          # small ~9M | medium ~94M | large ~940M
-N_USERS = _env("N_USERS", 50000)           # synthetic users
+N_USERS = _env("N_USERS", 64)           # synthetic users
 DATA_VERSION = _env("DATA_VERSION", "v1")
 
 ROLE_NAME = _env("ROLE_NAME", "PragmaSageMakerExecutionRole")
@@ -124,7 +125,7 @@ def raw_data_uri() -> str:
 
 
 def pytorch_data_uri() -> str:
-    """Tensors for the native PyTorch track (notebook 04, 04_pytorch_native.ipynb)."""
+    """Tensors for the native PyTorch track (notebook 06, 06_pytorch_optional.ipynb)."""
     return s3(f"data/{DATA_VERSION}/pytorch/")
 
 

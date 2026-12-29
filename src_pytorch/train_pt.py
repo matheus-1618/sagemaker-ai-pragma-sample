@@ -14,9 +14,8 @@ import argparse
 import json
 import math
 import os
-import sys
-import threading
 import time
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import numpy as np
@@ -27,8 +26,10 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mlflow_bridge import MlflowBridge, is_rank0  # noqa: E402
+if __package__:
+    from .mlflow_bridge import MlflowBridge, is_rank0
+else:
+    from mlflow_bridge import MlflowBridge, is_rank0
 
 
 # ----------------------------------------------------------------------------- data
@@ -103,42 +104,47 @@ def save_ckpt(path: Path, model, opt, sched, step):
     tmp.replace(path)                                            # atomic write
 
 
-def fault_injector(run_dir: Path, fail_at: int, stop: threading.Event):
-    """Same injected fault as launch.py: kills rank 0 after a checkpoint with step >= N."""
-    marker, ckpt, metrics = run_dir / "FAULT_INJECTED", run_dir / "checkpoints" / "last.pt", run_dir / "metrics.jsonl"
-    if fail_at < 0 or marker.exists():
-        return
-    while not stop.wait(5):
-        if ckpt.exists() and metrics.exists():
-            try:
-                step = int(json.loads(metrics.read_text().strip().splitlines()[-1])["step"])
-            except Exception:
-                continue
-            if step >= fail_at:
-                marker.write_text(json.dumps({"step": step}))
-                print(f"[fault] *** fault injected at step {step} ***", flush=True)
-                time.sleep(float(os.environ.get("PRAGMA_FAULT_SYNC_WAIT", "60")))
-                os._exit(17)
+@dataclass
+class TrainingConfig:
+    run_name: str = "pt-encoder"
+    max_steps: int = 600
+    batch_size: int = 64
+    lr: float = 3e-4
+    d_model: int = 256
+    layers: int = 4
+    mask_prob: float = 0.15
+    checkpoint_every_min: float = 2.0
+    fail_at_step: int = -1
+    log_every: int = 20
+    seed: int = 0
+    platform: str = "training-jobs"
+    experiment: str = field(default_factory=lambda: os.environ.get("MLFLOW_EXPERIMENT", "pragma"))
+    data: str = field(default_factory=lambda: os.environ.get("SM_CHANNEL_TRAIN", "/opt/ml/input/data/train"))
+    runs_root: str = field(default_factory=lambda: "/opt/ml/checkpoints" if os.path.isdir("/opt/ml/checkpoints") else "/opt/ml/output/runs")
+    model_dir: str = field(default_factory=lambda: os.environ.get("SM_MODEL_DIR", "/opt/ml/model"))
 
 
 def parse_args(argv=None):
-    p = argparse.ArgumentParser()
-    a = lambda n, **k: p.add_argument(f"--{n}", f"--{n.replace('-', '_')}", dest=n.replace("-", "_"), **k)
-    a("run-name", default="pt-encoder"); a("max-steps", type=int, default=600); a("batch-size", type=int, default=64)
-    a("lr", type=float, default=3e-4); a("d-model", type=int, default=256); a("layers", type=int, default=4)
-    a("mask-prob", type=float, default=0.15); a("checkpoint-every-min", type=float, default=2.0)
-    a("fail-at-step", type=int, default=-1); a("log-every", type=int, default=20); a("seed", type=int, default=0)
-    a("platform", default="training-jobs"); a("experiment", default=os.environ.get("MLFLOW_EXPERIMENT", "pragma"))
-    a("data", default=os.environ.get("SM_CHANNEL_TRAIN", "/opt/ml/input/data/train"))
-    a("runs-root", default="/opt/ml/checkpoints" if os.path.isdir("/opt/ml/checkpoints") else "/opt/ml/output/runs")
-    a("model-dir", default=os.environ.get("SM_MODEL_DIR", "/opt/ml/model"))
-    args, unknown = p.parse_known_args(argv)
-    return args
+    parser = argparse.ArgumentParser()
+    defaults = TrainingConfig()
+    for option in fields(defaults):
+        name = option.name
+        flags = ["--" + name]
+        if "_" in name:
+            flags.append("--" + name.replace("_", "-"))
+        parser.add_argument(*flags, type=type(getattr(defaults, name)), default=argparse.SUPPRESS)
+    options, _ = parser.parse_known_args(argv)
+    return TrainingConfig(**vars(options))
 
 
 # ----------------------------------------------------------------------------- training
 def main(argv=None):
     args = parse_args(argv)
+    return train(args)
+
+
+def train(args: TrainingConfig):
+    """Train on the tensor directory in args.data and return the last logged metrics on rank 0."""
     rank, world, dev = setup_dist()
     torch.manual_seed(args.seed + rank)
     ds = EventSequences(args.data)
@@ -151,7 +157,7 @@ def main(argv=None):
     n_params = sum(p.numel() for p in model.parameters())
     ddp = DDP(model, device_ids=[dev.index] if dev.type == "cuda" else None) if world > 1 else model
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    warm = min(100, args.max_steps // 10)
+    warm = max(1, min(100, args.max_steps // 10))
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(s, args.max_steps) / args.max_steps)))
 
@@ -170,16 +176,18 @@ def main(argv=None):
                           params={"framework": "pytorch-native", "world_size": world, "params_M": round(n_params / 1e6, 2),
                                   "d_model": args.d_model, "layers": args.layers, "batch_size": args.batch_size,
                                   "lr": args.lr, "max_steps": args.max_steps}).start()
-    stop = threading.Event()
-    if rank == 0:
-        threading.Thread(target=fault_injector, args=(run_dir, args.fail_at_step, stop), daemon=True).start()
+    fault_marker = run_dir / "FAULT_INJECTED"
+    interrupt = 0 < args.fail_at_step < args.max_steps and not fault_marker.exists()
 
     sampler = DistributedSampler(ds, num_replicas=world, rank=rank, shuffle=True, seed=args.seed) if world > 1 else None
-    loader = DataLoader(ds, batch_size=args.batch_size, sampler=sampler, shuffle=sampler is None, drop_last=True,
+    users_per_rank = len(ds) if sampler is None else len(sampler)
+    loader = DataLoader(ds, batch_size=args.batch_size, sampler=sampler, shuffle=sampler is None,
+                        drop_last=users_per_rank >= args.batch_size,
                         num_workers=2, pin_memory=dev.type == "cuda")
     gen = torch.Generator(device=dev).manual_seed(args.seed * 1000 + rank + step)
-    amp = torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda")
+    amp = torch.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=dev.type == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False))
     metrics_f = open(run_dir / "metrics.jsonl", "a") if rank == 0 else None
+    last_metrics = None
     last_ckpt, t_log, ev_log, epoch = time.time(), time.time(), 0, step // max(1, len(loader))
     model.train()
     try:
@@ -201,7 +209,7 @@ def main(argv=None):
                 opt.step(); sched.step(); step += 1
                 ev_log += int((x[..., 0] != 0).sum()) * world
 
-                if step % args.log_every == 0 or step == 1:
+                if step % args.log_every == 0 or step in (1, args.fail_at_step, args.max_steps):
                     with torch.no_grad():
                         t = target[m]
                         acc = ((logits.argmax(-1) == t) & (t != -100)).sum() / (t != -100).sum().clamp(min=1)
@@ -213,23 +221,36 @@ def main(argv=None):
                         row = {"step": step, "loss": stats[0].item(), "mlm_acc": stats[1].item(), "grad_norm": float(gn),
                                "lr": sched.get_last_lr()[0], "events_per_sec": ev_log / max(dt, 1e-6),
                                "gpu_mem_gb": torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0}
+                        last_metrics = row
                         metrics_f.write(json.dumps(row) + "\n"); metrics_f.flush()
                         print(f"step {step}/{args.max_steps}  loss {row['loss']:.4f}  acc {row['mlm_acc']:.3f}  "
                               f"{row['events_per_sec']:,.0f} events/s", flush=True)
                     t_log, ev_log = time.time(), 0
 
-                if (time.time() - last_ckpt) / 60 >= args.checkpoint_every_min:
+                inject_now = interrupt and step == args.fail_at_step
+                if inject_now or (time.time() - last_ckpt) / 60 >= args.checkpoint_every_min:
                     if rank == 0:
                         save_ckpt(ckpt_path, model, opt, sched, step)
                     if world > 1:
                         dist.barrier()
                     last_ckpt = time.time()
+                if inject_now:
+                    if rank == 0:
+                        fault_marker.write_text(json.dumps({"step": step}))
+                        print(f"[fault] saved checkpoint at step {step}", flush=True)
+                        time.sleep(float(os.environ.get("PRAGMA_FAULT_SYNC_WAIT", "60")))
+                    if world > 1:
+                        dist.barrier()
+                    raise RuntimeError(f"Intentional interruption after checkpoint {step}")
             epoch += 1
         if rank == 0:
             save_ckpt(ckpt_path, model, opt, sched, step)
     except BaseException:
-        stop.set(); bridge.stop("FAILED"); raise
-    stop.set()
+        bridge.stop("FAILED")
+        raise
+    finally:
+        if metrics_f is not None:
+            metrics_f.close()
 
     status = "FINISHED"
     try:
@@ -250,6 +271,14 @@ def main(argv=None):
         bridge.stop(status)
         if dist.is_initialized():
             dist.destroy_process_group()
+
+    if rank == 0 and last_metrics is None:
+        # A completed checkpoint may be resumed without taking another optimizer step.
+        with (run_dir / "metrics.jsonl").open() as history:
+            for line in history:
+                if line.strip():
+                    last_metrics = json.loads(line)
+    return last_metrics
 
 
 if __name__ == "__main__":

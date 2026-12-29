@@ -8,22 +8,16 @@ from botocore.config import Config
 
 from . import settings as S
 
-# Order of preference for multi-node (all with 4-8 GPUs per node)
-CANDIDATES = S.INSTANCE_CANDIDATES  # configurable: PRAGMA_INSTANCE_CANDIDATES
+CANDIDATES = S.INSTANCE_CANDIDATES
+TRAINING_QUOTA_CODES = {"ml.g5.2xlarge": "L-2D6DEB3C", "ml.g4dn.xlarge": "L-3F53BF0F"}
 
 
 @lru_cache(maxsize=1)
 def _training_quotas() -> dict:
-    """A single listing (the Service Quotas API has a low request rate limit)."""
-    sq = S.session().client("service-quotas", config=Config(retries={"max_attempts": 10, "mode": "adaptive"}))
-    out = {}
-    # quotas at their default value only appear in list_aws_default_service_quotas; applied values override them
-    for op in ("list_aws_default_service_quotas", "list_service_quotas"):
-        for page in sq.get_paginator(op).paginate(ServiceCode="sagemaker"):
-            for q in page["Quotas"]:
-                if q["QuotaName"].endswith(" for training job usage"):
-                    out[q["QuotaName"].split(" for ")[0]] = q["Value"]
-    return out
+    """Read the applied regional training quotas for the two workshop GPU types."""
+    sq = S.session().client("service-quotas", config=Config(retries={"max_attempts": 8, "mode": "adaptive"}))
+    return {machine: sq.get_service_quota(ServiceCode="sagemaker", QuotaCode=code)["Quota"]["Value"]
+            for machine, code in TRAINING_QUOTA_CODES.items()}
 
 
 def training_quota(instance_type: str) -> float:
@@ -54,7 +48,7 @@ def train_with_capacity_retry(make_trainer, data, nodes: int, instance_types=Non
     Returns (trainer, instance_type). A job that STARTED training and failed later (e.g. an injected fault)
     is not retried: that is the behavior we want to measure.
     """
-    types = instance_types or eligible(nodes)
+    types = [machine for machine in (instance_types or eligible(nodes)) if machine in S.GPU_TYPES]
     if not types:
         raise RuntimeError("no instance type has enough quota for this number of nodes")
     for r in range(rounds):
@@ -79,7 +73,7 @@ def train_with_capacity_retry(make_trainer, data, nodes: int, instance_types=Non
     raise RuntimeError("no GPU capacity for the eligible instance types; try again later or use Flexible Training Plans")
 
 
-def finished_job(run_name: str) -> str | None:
+def finished_job(run_name: str, instance_types=None, nodes=None) -> str | None:
     """Training job of a run already finished in MLflow (to reuse it instead of paying again)."""
     import mlflow
 
@@ -91,7 +85,11 @@ def finished_job(run_name: str) -> str | None:
         sm = S.session().client("sagemaker")
         for k in reversed(jobs):  # the most recent job that completed successfully
             name = run.data.tags[k]
-            if sm.describe_training_job(TrainingJobName=name)["TrainingJobStatus"] == "Completed":
+            description = sm.describe_training_job(TrainingJobName=name)
+            resources = description["ResourceConfig"]
+            if (description["TrainingJobStatus"] == "Completed"
+                    and resources["InstanceType"] in (instance_types or S.GPU_TYPES)
+                    and (nodes is None or resources["InstanceCount"] == nodes)):
                 return name
     return None
 
@@ -99,7 +97,7 @@ def finished_job(run_name: str) -> str | None:
 def run_or_reuse(run_name: str, make_trainer, data, nodes: int, instance_types=None, reuse: bool = True):
     """Reuse the job if the run already finished; otherwise train with instance/capacity selection.
     Returns (job_name, instance_type)."""
-    if reuse and (job := finished_job(run_name)):
+    if reuse and (job := finished_job(run_name, instance_types, nodes)):
         it = S.session().client("sagemaker").describe_training_job(TrainingJobName=job)["ResourceConfig"]["InstanceType"]
         print(f"reusing finished run '{run_name}' → {job} ({it})")
         return job, it
@@ -121,7 +119,7 @@ def run_jobs(run_name: str) -> list[str]:
 
 
 def nodes_and_types(preferred_nodes: int = 2, candidates=CANDIDATES):
-    """Largest number of nodes (<= preferred) with at least one eligible instance type. E.g. only g5.12xlarge with quota 1 → 1 node.
+    """Largest number of nodes (<= preferred) with at least one eligible instance type. E.g. only one g5.2xlarge with quota 1 → 1 node.
     Without permission to read quotas, uses PRAGMA_MULTI_NODES (default 1)."""
     import os
     try:

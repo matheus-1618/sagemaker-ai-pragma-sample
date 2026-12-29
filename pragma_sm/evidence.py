@@ -52,3 +52,20 @@ def recovery_gap(run_id: str, metric: str = "train/loss") -> dict:
     return {"last step logged before failure": before.step, "first step logged after resume": after.step,
             "time not training (s)": round(g / 1000),
             "note": "includes re-provisioning the cluster (see 'waiting for capacity' in the jobs table)"}
+
+def training_compute_costs(names):
+    """Estimate compute using the job's billed seconds and the December 29, 2026 Oregon rates."""
+    rates = {"ml.g5.2xlarge": 1.515, "ml.g4dn.xlarge": 0.736}
+    sm = S.session().client("sagemaker")
+    rows = []
+    for name in names:
+        job = sm.describe_training_job(TrainingJobName=name)
+        resource = job["ResourceConfig"]
+        seconds = job.get("BillableTimeInSeconds")
+        warm_seconds = job.get("WarmPoolStatus", {}).get("ResourceRetainedBillableTimeInSeconds")
+        rate = rates.get(resource["InstanceType"]) if S.REGION == "us-west-2" else None
+        multiplier = rate * resource["InstanceCount"] / 3600 if rate is not None else None
+        rows.append({"Job": name, "Machine": resource["InstanceType"], "Hosts": resource["InstanceCount"],
+                     "Billed seconds": seconds, "Training USD": seconds * multiplier if multiplier and seconds is not None else None,
+                     "Retention USD": warm_seconds * multiplier if multiplier and warm_seconds is not None else None})
+    return pd.DataFrame(rows)
